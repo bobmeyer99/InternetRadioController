@@ -22,7 +22,7 @@ import udi_interface
 LOGGER = udi_interface.LOGGER
 Node = udi_interface.Node
 
-USER_AGENT = 'eisy-internet-radio/1.0.3'
+USER_AGENT = 'eisy-internet-radio/1.0.4'
 SERVERS_URL = 'https://all.api.radio-browser.info/json/servers'
 FALLBACK_SERVERS = ['de1.api.radio-browser.info']
 BT_DEVICE = '/dev/dsp'
@@ -30,6 +30,8 @@ MAX_FAVORITES = 100
 SEARCH_NOTICE_SECONDS = 60
 LIST_NOTICE_MAX = 60
 STATION_EDITOR_ID = 'ed_station_sel'
+CLICK_MIN_GAP = 60          # seconds before the same station may be counted again (1.0.4)
+UUID_RE = re.compile(r'^[0-9A-Fa-f-]{8,40}$')
 
 # Playback state (the ST driver)
 STOPPED, PLAYING, STARTING, ERROR, NO_OUTPUT = 0, 1, 2, 3, 4
@@ -315,6 +317,32 @@ def search_stations(text, by, country, limit):
     raise RuntimeError('; '.join(errors) or 'no Radio Browser server answered')
 
 
+def report_click(uuid, hosts=None, fetch=None):
+    """Tell Radio Browser a station was played (its 'click counter', 1.0.4).
+
+    GET https://<server>/json/url/<stationuuid> counts one click and answers
+    {"ok": true, ...}. Tries up to two servers. Returns True if one confirmed it.
+    Never raises: counting is a courtesy and must never disturb playback.
+    """
+    uuid = str(uuid or '').strip()
+    if not UUID_RE.match(uuid):
+        return False
+    fetch = fetch or http_get_json
+    try:
+        names = list_servers() if hosts is None else list(hosts)
+    except Exception:
+        names = list(FALLBACK_SERVERS)
+    for host in names[:2]:
+        try:
+            reply = fetch('https://%s/json/url/%s' % (host, uuid), 10)
+            if isinstance(reply, dict) and reply.get('ok'):
+                return True
+            LOGGER.debug('Click report to %s was not accepted: %s', host, reply)
+        except Exception as e:
+            LOGGER.debug('Click report to %s failed: %s', host, e)
+    return False
+
+
 def load_json(path, default):
     try:
         with open(path, 'r') as f:
@@ -399,6 +427,9 @@ class RadioPlayer(Node):
         self._srch = SRCH_IDLE      # SEARCH_ST value
         self._srch_msg = None       # text shown with it
         self._srch_seq = 0          # which search a pending notice-clear belongs to
+        self._click_uuid = ''       # station the customer just chose, not yet counted (1.0.4)
+        self._last_click = {}       # station uuid -> when it was last counted
+        self.count_clicks = True
         self.search_text = 'jazz'
         self.search_by = 'name'
         self.country = ''
@@ -439,8 +470,10 @@ class RadioPlayer(Node):
         n = _to_int(params.get('MAX_RESULTS'), 25)
         self.max_results = max(5, min(50, n))
         self.jack_match = str(params.get('JACK_NAME_MATCH', 'ATE1133') or 'ATE1133').strip()
-        LOGGER.info('Settings: text=%r by=%s country=%r max=%d jack=%r', self.search_text,
-                    self.search_by, self.country, self.max_results, self.jack_match)
+        cl = str(params.get('COUNT_CLICKS', 'yes') or 'yes').strip().lower()
+        self.count_clicks = cl not in ('no', 'false', '0', 'off', 'n')
+        LOGGER.info('Settings: text=%r by=%s country=%r max=%d jack=%r count_clicks=%s', self.search_text,
+                    self.search_by, self.country, self.max_results, self.jack_match, self.count_clicks)
 
     def _load_state(self):
         d = load_json(self._state_file, {})
@@ -695,10 +728,47 @@ class RadioPlayer(Node):
         self._on_exit(token, rc, list(tail))
 
     def _mark_playing(self, token):
+        click = None
         with self._lock:
             if token == self._token and self._proc is not None and self._proc.poll() is None:
                 self._clear_notice('radio_stream')
                 self._set_state(PLAYING)
+                click = self._take_click()
+        if click:
+            threading.Thread(target=self._send_click, args=(click,), daemon=True).start()
+
+    # ---- Radio Browser click counter (1.0.4)
+    def _queue_click(self):
+        """Remember that the customer just chose the current station (lock held)."""
+        s = self._stations[self._idx] if 0 <= self._idx < len(self._stations) else None
+        self._click_uuid = (s.get('uuid') or '') if s else ''
+
+    def _take_click(self):
+        """The station uuid to report now, or None (lock held).
+
+        Only a deliberate start leaves a click queued, so retries, auto-resume and
+        output changes never count. The same station is not counted twice in a minute.
+        """
+        uuid, self._click_uuid = self._click_uuid, ''
+        if not uuid or not self.count_clicks:
+            return None
+        if not self._current or self._current.get('uuid') != uuid:
+            return None
+        now = time.time()
+        if now - self._last_click.get(uuid, 0) < CLICK_MIN_GAP:
+            return None
+        if len(self._last_click) > 200:
+            self._last_click.clear()
+        self._last_click[uuid] = now
+        return uuid
+
+    def _send_click(self, uuid):
+        try:
+            ok = report_click(uuid)
+            LOGGER.info('Radio Browser click %s for station %s',
+                        'recorded' if ok else 'could not be recorded', uuid)
+        except Exception as e:
+            LOGGER.debug('Click report failed: %s', e)
 
     def _on_exit(self, token, rc, tail):
         with self._lock:
@@ -834,11 +904,13 @@ class RadioPlayer(Node):
                 self._idx = 0
             self._want = True
             self._restarts = 0
+            self._queue_click()
         self._start_stream()
 
     def cmd_stop(self, command=None):
         with self._lock:
             self._want = False
+            self._click_uuid = ''
         self._kill_proc()
         with self._lock:
             self._active_kind = 0
@@ -858,6 +930,7 @@ class RadioPlayer(Node):
                 self._idx = (self._idx + delta) % n
             self._want = True
             self._restarts = 0
+            self._queue_click()
         self._start_stream()
 
     def cmd_next(self, command=None):
@@ -875,6 +948,7 @@ class RadioPlayer(Node):
             self._idx = n - 1
             self._want = True
             self._restarts = 0
+            self._queue_click()
         self._start_stream()
 
     def cmd_volume(self, command=None):
