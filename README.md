@@ -1,6 +1,6 @@
 # Internet Radio
 
-Search internet radio stations and play them on the eisy itself, out to a **Bluetooth speaker** or the eisy's **back earphone jack**. Work in progress, created with eisy-ai.
+Search internet radio stations from Radio Browser and play them on the eisy itself, out to a **Bluetooth speaker** or the eisy's **back earphone jack**. Work in progress, created with eisy-ai.
 
 ## Requirements
 - **No other plugin is needed to play radio.** In particular, this plugin does **not** use the AudioPlayer plugin; it plays the streams itself with `ffmpeg`.
