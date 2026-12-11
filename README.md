@@ -1,0 +1,49 @@
+# Internet Radio
+
+Search internet radio stations and play them on the eisy itself, out to a **Bluetooth speaker** or the eisy's **back earphone jack**.
+
+## Requirements
+- **No other plugin is needed to play radio.** In particular, this plugin does **not** use the AudioPlayer plugin; it plays the streams itself with `ffmpeg`.
+- **Back earphone jack:** nothing else is needed. The jack is the eisy's USB audio chip, found by name (default match `ATE1133`).
+- **Bluetooth speaker:** this plugin does not pair or connect speakers itself. To play on Bluetooth, a speaker must **already be connected through the eisy's own Bluetooth setup** (the eisy's Bluetooth plugin), which makes the speaker available to the system as `/dev/dsp`. If you only use the back jack, you do not need the Bluetooth plugin at all.
+- With the output set to **Auto**, the plugin uses the Bluetooth speaker when one is connected and the back jack otherwise, so it still works if no speaker is connected. If you force **Bluetooth** and no speaker is connected, the status shows *No Speaker Found*.
+- Internet access is needed to search the station directory and to play the streams.
+
+## What you get
+- **Internet Radio** controller with a **Search Stations** button.
+- **Radio Player** node with: Play, Stop, Next Station, Previous Station, Select Station (pick from the list of found stations), Set Volume, Set Output (Auto / Bluetooth / Back Jack), Save to Favorites, Remove from Favorites, Search Stations.
+- Status on the node: Playback (Stopped / Playing / Starting / Error / No Speaker Found), Station (number and name), Stations in List, Volume, Output, and **Search** (Idle / Searching / Done / No Results / Failed, with the outcome shown as text, for example "Found 25 stations for 'jazz'").
+- All commands can be used in Programs.
+
+## How it works
+- Stations come from the free [Radio Browser](https://www.radio-browser.info/) directory. Set `SEARCH_TEXT` (and optionally `SEARCH_BY`, `COUNTRY_CODE`, `MAX_RESULTS`) on the plugin's configuration page, then press **Search Stations**.
+- **Seeing the stations found:** after every search, and whenever you change favorites, the plugin
+  - shows the whole numbered list as a banner on the plugin's configuration page (it stays until the list changes),
+  - rewrites the node's Station choices so **Select Station** (and the Station line) list the stations by name, for example "3. 101 SMOOTH JAZZ", and
+  - writes the list to the plugin log.
+  You may need to refresh the page to see the new names.
+- A search that finds nothing does **not** erase your current list; it tells you the previous list was kept.
+- **Search feedback:** while a search runs the node's Search line shows *Searching*; afterwards it shows how many stations were found, and says so when the list is the same as before. The same message appears as a banner on the configuration page and clears itself after a minute.
+- Searching by name only matches words in the station's name (a call sign such as "wmgk" may not be in the directory at all). To find stations of a kind, use `SEARCH_BY` = `genre` with, for example, `classic rock`, optionally with a `COUNTRY_CODE`.
+- Stations you save with **Save to Favorites** are kept first in the list and survive new searches and restarts.
+- Playback uses `ffmpeg` (MP3, AAC, HTTPS and HLS streams). Volume changes while playing without interrupting the stream.
+- **Outputs:** **Bluetooth** uses the speaker connected through the eisy's Bluetooth setup (the system exposes it as `/dev/dsp`). **Back jack:** the eisy's USB audio chip is found by name in `/dev/sndstat` (default match `ATE1133`) because its device number can change. The HDMI/DisplayPort output is never used.
+- If no speaker is available the status shows *No Speaker Found* and a message appears on the configuration page. The plugin resumes by itself when an output appears (it checks every 20 seconds); you do not need to press Play. A dropped stream is retried up to 3 times.
+- After a plugin restart the volume, output and station are remembered, but playback does **not** start by itself - press Play.
+- **No stray audio:** each stream has a small watchdog that stops ffmpeg if the plugin process disappears (restart, crash or kill), and on startup the plugin stops any ffmpeg left over from a previous run (its process id is kept in `persist/ffmpeg.pid`).
+
+## Notes and limits
+- Tested by hand on an eisy (model 5226): station search by name and by genre with a country, the station list shown by name in Select Station, Play/Stop, Next/Previous, live volume changes, both the Bluetooth speaker and the USB-audio back jack, Save to / Remove from Favorites (a saved favorite was still there after a plugin restart), a plugin restart while playing (ffmpeg was stopped), and unplugging the back jack while playing (the status changed to *No Speaker Found* with a message, and playback restarted by itself within about 30 seconds of the jack being plugged back in, with nothing pressed).
+- Not yet tested: switching the Bluetooth speaker off or out of range while playing; a hard kill of the plugin process (the watchdog and start-up cleanup are covered by automated tests, not yet by a real kill); the on-page look of the Search line and the search banner.
+- If a Bluetooth speaker's link is dead while the system still exposes `/dev/dsp`, audio can stall; changing output or pressing Stop then Play recovers.
+- Radio Browser's optional "click counter" is not used.
+- Only plain `http://` and `https://` stream addresses are accepted.
+
+## License Notice
+
+This plugin's development referenced the following source(s), whose license is not on the standard permissive allowlist. Review their license terms before relying on or redistributing this plugin:
+
+- [freebsd-src/sys/sys/procctl.h at master · freebsd/freebsd-src · GitHub](https://github.com/freebsd/freebsd-src/blob/master/sys/sys/procctl.h) -- license: NOASSERTION
+- [GitHub - AnowHosting/radio-browser-api-documentation: 📻 Complete Radio Browser API Documentation for Developers](https://github.com/AnowHosting/radio-browser-api-documentation) -- license: NOASSERTION
+
+See LICENSE.md for full third-party attribution.

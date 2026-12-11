@@ -1,0 +1,257 @@
+{
+  "editors": [
+    {
+      "id": "ed_play_state",
+      "ranges": [
+        {
+          "uom": "25",
+          "subset": "0,1,2,3,4",
+          "names": {
+            "0": "Stopped",
+            "1": "Playing",
+            "2": "Starting",
+            "3": "Error",
+            "4": "No Speaker Found"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ed_volume",
+      "ranges": [
+        {
+          "uom": "51",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "prec": 0
+        }
+      ]
+    },
+    {
+      "id": "ed_station",
+      "ranges": [
+        {
+          "uom": "56",
+          "min": 0,
+          "max": 500,
+          "step": 1,
+          "prec": 0
+        }
+      ]
+    },
+    {
+      "id": "ed_station_sel",
+      "ranges": [
+        {
+          "uom": "56",
+          "min": 0,
+          "max": 500,
+          "step": 1,
+          "prec": 0
+        }
+      ]
+    },
+    {
+      "id": "ed_output",
+      "ranges": [
+        {
+          "uom": "25",
+          "subset": "0,1,2",
+          "names": {
+            "0": "Auto",
+            "1": "Bluetooth",
+            "2": "Back Jack"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ed_search_state",
+      "ranges": [
+        {
+          "uom": "25",
+          "subset": "0,1,2,3,4",
+          "names": {
+            "0": "Idle",
+            "1": "Searching",
+            "2": "Done",
+            "3": "No Results",
+            "4": "Failed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ED_CONTROLLER_ST",
+      "ranges": [
+        {
+          "subset": "0,1",
+          "uom": "25",
+          "names": {
+            "0": "Not Connected",
+            "1": "Connected"
+          }
+        }
+      ]
+    }
+  ],
+  "nodedefs": [
+    {
+      "id": "controller",
+      "name": "Internet Radio",
+      "properties": [
+        {
+          "id": "ST",
+          "name": "Status",
+          "editor": "ED_CONTROLLER_ST"
+        }
+      ],
+      "cmds": {
+        "sends": [],
+        "accepts": [
+          {
+            "id": "DISCOVER",
+            "name": "Search Stations",
+            "native": "false",
+            "parameters": []
+          }
+        ]
+      },
+      "links": {
+        "ctl": [],
+        "rsp": []
+      }
+    },
+    {
+      "id": "radio_player",
+      "name": "Radio Player",
+      "properties": [
+        {
+          "id": "ST",
+          "name": "Playback",
+          "editor": "ed_play_state"
+        },
+        {
+          "id": "STATION_NO",
+          "name": "Station",
+          "editor": "ed_station_sel"
+        },
+        {
+          "id": "STATION_COUNT",
+          "name": "Stations in List",
+          "editor": "ed_station"
+        },
+        {
+          "id": "SVOL",
+          "name": "Volume",
+          "editor": "ed_volume"
+        },
+        {
+          "id": "OUTPUT",
+          "name": "Output",
+          "editor": "ed_output"
+        },
+        {
+          "id": "SEARCH_ST",
+          "name": "Search",
+          "editor": "ed_search_state"
+        }
+      ],
+      "cmds": {
+        "sends": [],
+        "accepts": [
+          {
+            "id": "PLAYSTN",
+            "name": "Play",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "STOPSTN",
+            "name": "Stop",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "NEXTSTN",
+            "name": "Next Station",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "PREVSTN",
+            "name": "Previous Station",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "SETSTN",
+            "name": "Select Station",
+            "native": "false",
+            "parameters": [
+              {
+                "id": "",
+                "name": "Station",
+                "editor": "ed_station_sel",
+                "optional": false,
+                "init": "STATION_NO"
+              }
+            ]
+          },
+          {
+            "id": "SETVOL",
+            "name": "Set Volume",
+            "native": "false",
+            "parameters": [
+              {
+                "id": "",
+                "name": "Volume",
+                "editor": "ed_volume",
+                "optional": false,
+                "init": "SVOL"
+              }
+            ]
+          },
+          {
+            "id": "SETOUT",
+            "name": "Set Output",
+            "native": "false",
+            "parameters": [
+              {
+                "id": "",
+                "name": "Output",
+                "editor": "ed_output",
+                "optional": false,
+                "init": "OUTPUT"
+              }
+            ]
+          },
+          {
+            "id": "SAVEFAV",
+            "name": "Save to Favorites",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "DELFAV",
+            "name": "Remove from Favorites",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "SEARCH",
+            "name": "Search Stations",
+            "native": "false",
+            "parameters": []
+          }
+        ]
+      },
+      "links": {
+        "ctl": [],
+        "rsp": []
+      }
+    }
+  ],
+  "linkdefs": []
+}

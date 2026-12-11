@@ -1,0 +1,27 @@
+# secrets / host identity
+*.key
+*.cert
+*.pem
+*.env
+.iox_env
+.vscode/
+server_entry.json
+generation_inputs.json
+# runtime
+svc.pid
+NSplugin_*.lock
+*.lock
+*.pid
+crash.log
+*.log
+logs/
+persist/
+files/
+# build / env
+.venv/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+# local notes
+context.md
