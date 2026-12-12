@@ -17,7 +17,7 @@ def _st(n, uuid):
 
 
 class _SyncThread:
-    """Stand-in for threading.Thread that runs the target immediately."""
+    '''Stand-in for threading.Thread that runs the target immediately.'''
     def __init__(self, target=None, args=(), daemon=None):
         self._t, self._a = target, args
 
@@ -35,11 +35,12 @@ def _node(tmp_path, monkeypatch, params=None):
     monkeypatch.setattr(rp, 'report_click', lambda u, *a, **k: sent.append(u) or True)
     monkeypatch.setattr(rp.threading, 'Thread', _SyncThread)
     node._stations = [_st(1, UUID1), _st(2, UUID2)]
+    node._results = [dict(s) for s in node._stations]      # 1.1.0: Select Station uses the results
     return node, sent
 
 
 def _playing(node, idx, token=7):
-    """Pretend ffmpeg has been running for a few seconds on station idx."""
+    '''Pretend ffmpeg has been running for a few seconds on station idx.'''
     proc = mock.Mock()
     proc.poll.return_value = None
     node._proc = proc

@@ -8,6 +8,8 @@ This plugin's development referenced the following licensed source(s). Attributi
 - [GitHub - AnowHosting/radio-browser-api-documentation: 📻 Complete Radio Browser API Documentation for Developers](https://github.com/AnowHosting/radio-browser-api-documentation) -- License: NOASSERTION
 - [GitHub - ivandotv/radio-browser-api: Wrapper around free and open-source radio browser API. It simplifies the task of querying the API · GitHub](https://github.com/ivandotv/radio-browser-api) -- License: MIT
 - [GitHub - adinan-cenci/radio-browser: A library to fetch data from the radio-browser.info catalog of online radio stations. · GitHub](https://github.com/adinan-cenci/radio-browser) -- License: MIT
+- [GitHub - nepodev/radio-browser: Nodejs module for Radio-browser API](https://github.com/nepodev/radio-browser) -- License: MIT
+- [GitHub - randomtoy/radiobrowser-go: Go library for radio-browser API · GitHub](https://github.com/randomtoy/radiobrowser-go) -- License: MIT
 
 ## MIT License (this plugin's own code)
 

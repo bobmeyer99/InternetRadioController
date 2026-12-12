@@ -1,9 +1,12 @@
-"""Radio player node for the eisy Internet Radio plugin.
+'''Radio player node for the eisy Internet Radio plugin.
 
 Searches the Radio Browser directory and plays streams with ffmpeg on either the
 Bluetooth speaker (virtual_oss, /dev/dsp) or the USB-audio back jack (found by
 name in /dev/sndstat, because its /dev/dspN number can change).
-"""
+
+1.1.0: the customer's favorites (at most 10, re-orderable) are kept in their own
+list with their own 'Favorite' choices, separate from the search results.
+'''
 import json
 import os
 import random
@@ -22,14 +25,16 @@ import udi_interface
 LOGGER = udi_interface.LOGGER
 Node = udi_interface.Node
 
-USER_AGENT = 'eisy-internet-radio/1.0.4'
+USER_AGENT = 'eisy-internet-radio/1.1.0'
 SERVERS_URL = 'https://all.api.radio-browser.info/json/servers'
 FALLBACK_SERVERS = ['de1.api.radio-browser.info']
 BT_DEVICE = '/dev/dsp'
-MAX_FAVORITES = 100
+MAX_FAVORITES = 10
 SEARCH_NOTICE_SECONDS = 60
+FLASH_SECONDS = 60
 LIST_NOTICE_MAX = 60
 STATION_EDITOR_ID = 'ed_station_sel'
+FAV_EDITOR_ID = 'ed_fav_sel'
 CLICK_MIN_GAP = 60          # seconds before the same station may be counted again (1.0.4)
 UUID_RE = re.compile(r'^[0-9A-Fa-f-]{8,40}$')
 
@@ -55,7 +60,7 @@ def read_sndstat(path='/dev/sndstat'):
 
 
 def find_bluetooth_device(sndstat=None, exists=os.path.exists):
-    """/dev/dsp exists only while virtual_oss is serving a connected Bluetooth speaker."""
+    '''/dev/dsp exists only while virtual_oss is serving a connected Bluetooth speaker.'''
     text = read_sndstat() if sndstat is None else sndstat
     if re.search(r'^dsp:\s*<Virtual OSS>', text, re.M) and exists(BT_DEVICE):
         return BT_DEVICE
@@ -63,7 +68,7 @@ def find_bluetooth_device(sndstat=None, exists=os.path.exists):
 
 
 def find_jack_device(match, sndstat=None, exists=os.path.exists):
-    """Find /dev/dspN for the sound card whose name contains `match`."""
+    '''Find /dev/dspN for the sound card whose name contains `match`.'''
     text = read_sndstat() if sndstat is None else sndstat
     needle = (match or '').strip().lower()
     if not needle:
@@ -77,7 +82,7 @@ def find_jack_device(match, sndstat=None, exists=os.path.exists):
 
 
 def resolve_output(mode, jack_match, sndstat=None, exists=os.path.exists):
-    """Return (device_path_or_None, kind) for the requested output mode."""
+    '''Return (device_path_or_None, kind) for the requested output mode.'''
     text = read_sndstat() if sndstat is None else sndstat
     bt = find_bluetooth_device(text, exists)
     jack = find_jack_device(jack_match, text, exists)
@@ -108,7 +113,7 @@ def find_ffmpeg():
 
 
 def describe_search(text, by, country, count, same=False):
-    """One-line, human-readable outcome of a station search (1.0.2)."""
+    '''One-line, human-readable outcome of a station search (1.0.2).'''
     text = (text or '').strip()
     country = (country or '').strip()
     if not text and not country:
@@ -131,21 +136,31 @@ def describe_search(text, by, country, count, same=False):
     return msg
 
 
-def build_station_editor(stations):
-    """The 'ed_station_sel' editor with one named choice per station (1.0.3).
+def _choice_editor(editor_id, stations):
+    '''An editor with 'None' as choice 0 and one named choice per station.
 
-    Choice 0 means 'no station'; choice N is stations[N-1]. Sent to the system with
-    updateJsonProfile (add/replace by editor id) every time the list changes.
-    """
+    Choice N is stations[N-1]. Sent to the system with updateJsonProfile
+    (add/replace by editor id) every time a list changes.
+    '''
     names = {'0': 'None'}
     for i, s in enumerate(stations or [], 1):
         names[str(i)] = ('%d. %s' % (i, s.get('name') or 'Unnamed station'))[:60]
-    return {'id': STATION_EDITOR_ID,
+    return {'id': editor_id,
             'ranges': [{'uom': '56', 'subset': ','.join(names.keys()), 'names': names}]}
 
 
+def build_station_editor(stations):
+    '''The 'ed_station_sel' editor: the search results by name (1.0.3).'''
+    return _choice_editor(STATION_EDITOR_ID, stations)
+
+
+def build_fav_editor(favorites):
+    '''The 'ed_fav_sel' editor: the favorites by name, in slot order (1.1.0).'''
+    return _choice_editor(FAV_EDITOR_ID, favorites)
+
+
 def station_list_text(stations, limit=LIST_NOTICE_MAX):
-    """One banner line listing the stations by number, or '' when there are none."""
+    '''One banner line listing the stations by number, or '' when there are none.'''
     if not stations:
         return ''
     parts = ['%d. %s' % (i, s.get('name') or 'Unnamed station')
@@ -154,6 +169,16 @@ def station_list_text(stations, limit=LIST_NOTICE_MAX):
     if len(stations) > limit:
         text += ' | ...and %d more' % (len(stations) - limit)
     return text
+
+
+def _find_url(stations, url):
+    '''Index of the station with this url in the list, or -1.'''
+    if not url:
+        return -1
+    for i, s in enumerate(stations):
+        if s.get('url') == url:
+            return i
+    return -1
 
 
 # ------------------------------------------- stray-ffmpeg protection (1.0.1)
@@ -183,7 +208,7 @@ exit 0
 
 
 def spawn_watchdog(parent_pid, child_pid, name='ffmpeg', sh='/bin/sh'):
-    """Start a watchdog that stops `child_pid` if `parent_pid` disappears."""
+    '''Start a watchdog that stops `child_pid` if `parent_pid` disappears.'''
     try:
         wd = subprocess.Popen([sh, '-c', WATCHDOG_SH, 'sh', str(parent_pid), str(child_pid), name],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -208,7 +233,7 @@ def _pid_alive(pid):
 
 
 def _signal_pid(pid, sig):
-    """Signal the process group led by pid, else just the process. True if delivered."""
+    '''Signal the process group led by pid, else just the process. True if delivered.'''
     try:
         os.killpg(pid, sig)
         return True
@@ -224,7 +249,7 @@ def _signal_pid(pid, sig):
 
 
 def pid_is_ffmpeg(pid):
-    """True only if pid is really an 'ffmpeg ... -f oss' process (guards against pid reuse)."""
+    '''True only if pid is really an 'ffmpeg ... -f oss' process (guards against pid reuse).'''
     try:
         out = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True,
                              text=True, timeout=5).stdout
@@ -234,7 +259,7 @@ def pid_is_ffmpeg(pid):
 
 
 def reap_stale_ffmpeg(pid_file, is_ffmpeg=pid_is_ffmpeg):
-    """Stop an ffmpeg left over from a previous run. Returns True if one was stopped."""
+    '''Stop an ffmpeg left over from a previous run. Returns True if one was stopped.'''
     try:
         with open(pid_file, 'r') as f:
             pid = int(f.read().strip())
@@ -266,7 +291,7 @@ def http_get_json(url, timeout=15):
 
 
 def list_servers():
-    """Radio Browser mirrors, in random order, with a built-in fallback."""
+    '''Radio Browser mirrors, in random order, with a built-in fallback.'''
     names = []
     try:
         data = http_get_json(SERVERS_URL, 10)
@@ -318,12 +343,12 @@ def search_stations(text, by, country, limit):
 
 
 def report_click(uuid, hosts=None, fetch=None):
-    """Tell Radio Browser a station was played (its 'click counter', 1.0.4).
+    '''Tell Radio Browser a station was played (its 'click counter', 1.0.4).
 
     GET https://<server>/json/url/<stationuuid> counts one click and answers
     {"ok": true, ...}. Tries up to two servers. Returns True if one confirmed it.
     Never raises: counting is a courtesy and must never disturb playback.
-    """
+    '''
     uuid = str(uuid or '').strip()
     if not UUID_RE.match(uuid):
         return False
@@ -396,6 +421,7 @@ class RadioPlayer(Node):
     drivers = [
         {'driver': 'ST', 'value': 0, 'uom': 25, 'name': 'Playback'},
         {'driver': 'STATION_NO', 'value': 0, 'uom': 56, 'name': 'Station'},
+        {'driver': 'FAV_NO', 'value': 0, 'uom': 56, 'name': 'Favorite'},
         {'driver': 'STATION_COUNT', 'value': 0, 'uom': 56, 'name': 'Stations in List'},
         {'driver': 'SVOL', 'value': 50, 'uom': 51, 'name': 'Volume'},
         {'driver': 'OUTPUT', 'value': 0, 'uom': 25, 'name': 'Output'},
@@ -407,7 +433,7 @@ class RadioPlayer(Node):
         self._ctrl = ctrl
         self._lock = threading.RLock()
         self._push_lock = threading.Lock()
-        self._editor_key = None     # last station editor sent to the system
+        self._editor_key = None     # last pair of choice editors sent to the system
         self._proc = None
         self._token = 0
         self._want = False          # the customer wants audio playing
@@ -415,9 +441,10 @@ class RadioPlayer(Node):
         self._active_kind = 0
         self._launched = 0.0
         self._restarts = 0
-        self._favorites = []
-        self._results = []
-        self._stations = []
+        self._favorites = []        # the customer's favorites, in slot order (max 10)
+        self._results = []          # the latest search results
+        self._src = 'res'           # which list Next/Previous step through: 'res' or 'fav'
+        self._stations = []         # copy of that list; _idx points into it
         self._idx = -1
         self._current = None
         self._cur_url = ''
@@ -457,7 +484,7 @@ class RadioPlayer(Node):
             self._rebuild_list()
         self._publish_list()
         self.update_drivers()
-        if not self._stations:
+        if not self._results:
             self.search_async()
 
     def apply_params(self, params):
@@ -478,19 +505,25 @@ class RadioPlayer(Node):
     def _load_state(self):
         d = load_json(self._state_file, {})
         with self._lock:
-            self._favorites = [s for s in (_clean_station(x) for x in d.get('favorites', [])) if s]
+            favs = [s for s in (_clean_station(x) for x in d.get('favorites', [])) if s]
+            if len(favs) > MAX_FAVORITES:
+                LOGGER.warning('Saved state has %d favorites; keeping the first %d', len(favs), MAX_FAVORITES)
+            self._favorites = favs[:MAX_FAVORITES]
             self._results = [s for s in (_clean_station(x) for x in d.get('results', [])) if s]
             v = _to_int(d.get('volume'), 50)
             self._volume = max(0, min(100, v))
             m = _to_int(d.get('output'), OUT_AUTO)
             self._mode = m if m in (OUT_AUTO, OUT_BT, OUT_JACK) else OUT_AUTO
             self._cur_url = str(d.get('current_url') or '')
+            src = str(d.get('source') or 'res')
+            self._src = src if src in ('fav', 'res') else 'res'
 
     def _save_state(self):
         try:
             save_json(self._state_file, {
                 'favorites': self._favorites, 'results': self._results,
                 'volume': self._volume, 'output': self._mode, 'current_url': self._cur_url,
+                'source': self._src,
             })
         except OSError as e:
             LOGGER.error('Could not save radio state: %s', e)
@@ -503,7 +536,7 @@ class RadioPlayer(Node):
             LOGGER.warning('Could not write %s: %s', self._pid_file, e)
 
     def _clear_pid(self, pid):
-        """Remove the pid file, but only if it still names this pid."""
+        '''Remove the pid file, but only if it still names this pid.'''
         try:
             with open(self._pid_file, 'r') as f:
                 if f.read().strip() != str(pid):
@@ -512,55 +545,85 @@ class RadioPlayer(Node):
         except OSError:
             pass
 
-    def _rebuild_list(self):
-        """Favorites first, then search results. Keeps the current station's position."""
-        fav_urls = {s['url'] for s in self._favorites}
-        lst = [dict(s) for s in self._favorites]
-        lst += [dict(s) for s in self._results if s['url'] not in fav_urls]
-        self._stations = lst
-        self._idx = -1
-        for i, s in enumerate(lst):
-            if s['url'] == self._cur_url:
-                self._idx = i
-                break
-        if self._idx < 0 and self._current and self._want and self._current.get('url') == self._cur_url:
-            pos = len(self._favorites)
-            self._stations.insert(pos, dict(self._current))
-            self._idx = pos
+    # ---- the current station and the lists it steps through (1.1.0)
+    def _active_station(self):
+        '''The station that is selected or playing, or None (lock held).'''
+        if 0 <= self._idx < len(self._stations):
+            return self._stations[self._idx]
+        if self._current and self._cur_url and self._current.get('url') == self._cur_url:
+            return self._current        # still playing, but no longer in either list
+        return None
 
-    # ---- making the station list visible (1.0.3)
+    def _active_url(self):
+        s = self._active_station()
+        return s['url'] if s else self._cur_url
+
+    def _rebuild_list(self):
+        '''Refresh the list Next/Previous step through; keep the current station's position.
+
+        The list is the favorites when the current station came from there, otherwise the
+        search results. If the station is only in the other list, switch to that one.
+        '''
+        url = self._active_url()
+        lists = {'fav': self._favorites, 'res': self._results}
+        src = self._src if self._src in lists else 'res'
+        idx = _find_url(lists[src], url)
+        if idx < 0 and url:
+            other = 'res' if src == 'fav' else 'fav'
+            j = _find_url(lists[other], url)
+            if j >= 0:
+                src, idx = other, j
+        self._src = src
+        self._stations = [dict(s) for s in lists[src]]
+        self._idx = idx
+
+    def _ensure_list(self):
+        '''Make sure there is something to step through, falling back to the other list.'''
+        if self._stations:
+            return True
+        other = 'fav' if self._src == 'res' else 'res'
+        if self._favorites if other == 'fav' else self._results:
+            self._src = other
+            self._rebuild_list()
+        return bool(self._stations)
+
+    # ---- making the lists visible (1.0.3, favorites 1.1.0)
     def _publish_list(self):
-        """Show the list: a banner on the config page, the log, and the node's station choices."""
+        '''Show the lists: a banner on the config page, the log, and the node's choices.'''
         try:
             with self._lock:
-                stations = [dict(s) for s in self._stations]
-            text = station_list_text(stations)
+                results = [dict(s) for s in self._results]
+                favs = [dict(s) for s in self._favorites]
+            text = station_list_text(results)
             if text:
                 self._notice('radio_list', text)
                 LOGGER.info('Station list: %s', ' | '.join(
-                    '%d. %s' % (i, s['name']) for i, s in enumerate(stations, 1)))
+                    '%d. %s' % (i, s['name']) for i, s in enumerate(results, 1)))
             else:
                 self._clear_notice('radio_list')
-            self._push_station_editor(stations)
+            LOGGER.info('Favorites: %s', ' | '.join(
+                '%d. %s' % (i, s['name']) for i, s in enumerate(favs, 1)) or 'none')
+            self._push_editors(results, favs)
         except Exception as e:
-            LOGGER.error('Could not publish the station list: %s', e)
+            LOGGER.error('Could not publish the station lists: %s', e)
 
-    def _push_station_editor(self, stations):
-        editor = build_station_editor(stations)
-        key = json.dumps(editor, sort_keys=True)
+    def _push_editors(self, results, favs):
+        editors = [build_station_editor(results), build_fav_editor(favs)]
+        key = json.dumps(editors, sort_keys=True)
         with self._lock:
             if key == self._editor_key:
                 return
             self._editor_key = key
         # updateJsonProfile(waitResponse) blocks, so never run it on the caller's thread.
-        threading.Thread(target=self._send_editor, args=(editor, key), daemon=True).start()
+        threading.Thread(target=self._send_editors, args=(editors, key), daemon=True).start()
 
-    def _send_editor(self, editor, key):
+    def _send_editors(self, editors, key):
         with self._push_lock:
             try:
-                resp = self.poly.updateJsonProfile({'editors': [editor]}, {'waitResponse': True})
-                n = len(editor['ranges'][0]['names']) - 1
-                LOGGER.info('Station choices updated (%d stations): %s', n, resp)
+                resp = self.poly.updateJsonProfile({'editors': editors}, {'waitResponse': True})
+                LOGGER.info('Choices updated (%d search results, %d favorites): %s',
+                            len(editors[0]['ranges'][0]['names']) - 1,
+                            len(editors[1]['ranges'][0]['names']) - 1, resp)
             except Exception as e:
                 LOGGER.warning('Could not update the station choices: %s', e)
                 with self._lock:
@@ -588,7 +651,7 @@ class RadioPlayer(Node):
         self._set('ST', self._pstate, text)
 
     def _set_search(self, state, msg=None):
-        """Show the search state (and an outcome message) on the node."""
+        '''Show the search state (and an outcome message) on the node.'''
         self._srch = state
         self._srch_msg = msg
         self._set('SEARCH_ST', state, msg or SRCH_TEXT.get(state), force=True)
@@ -596,9 +659,12 @@ class RadioPlayer(Node):
     def update_drivers(self):
         with self._lock:
             self._set_st()
-            name = self._stations[self._idx]['name'] if 0 <= self._idx < len(self._stations) else None
-            self._set('STATION_NO', self._idx + 1 if self._idx >= 0 else 0, name)
-            self._set('STATION_COUNT', len(self._stations))
+            url = self._active_url()
+            ri = _find_url(self._results, url)
+            fi = _find_url(self._favorites, url)
+            self._set('STATION_NO', ri + 1 if ri >= 0 else 0, self._results[ri]['name'] if ri >= 0 else None)
+            self._set('FAV_NO', fi + 1 if fi >= 0 else 0, self._favorites[fi]['name'] if fi >= 0 else None)
+            self._set('STATION_COUNT', len(self._results))
             self._set('SVOL', self._volume)
             self._set('OUTPUT', self._mode)
             self._set('SEARCH_ST', self._srch, self._srch_msg or SRCH_TEXT.get(self._srch))
@@ -618,6 +684,13 @@ class RadioPlayer(Node):
             self.poly.Notices.delete(key)
         except Exception:
             pass
+
+    def _flash(self, key, text, seconds=FLASH_SECONDS):
+        '''A short message on the configuration page that clears itself.'''
+        self._notice(key, text)
+        t = threading.Timer(seconds, self._clear_notice, (key,))
+        t.daemon = True
+        t.start()
 
     # ---- playback
     def _kill_proc(self):
@@ -651,15 +724,15 @@ class RadioPlayer(Node):
         self._clear_pid(proc.pid)
 
     def _start_stream(self):
-        """(Re)start ffmpeg on the current station and the chosen output."""
+        '''(Re)start ffmpeg on the current station and the chosen output.'''
         with self._lock:
             self._kill_proc()
-            if not (0 <= self._idx < len(self._stations)):
+            station = self._active_station()
+            if station is None:
                 self._want = False
                 self._active_kind = 0
                 self._set_state(STOPPED)
                 return
-            station = self._stations[self._idx]
             dev, kind = resolve_output(self._mode, self.jack_match)
             if not dev:
                 self._active_kind = 0
@@ -739,16 +812,16 @@ class RadioPlayer(Node):
 
     # ---- Radio Browser click counter (1.0.4)
     def _queue_click(self):
-        """Remember that the customer just chose the current station (lock held)."""
+        '''Remember that the customer just chose the current station (lock held).'''
         s = self._stations[self._idx] if 0 <= self._idx < len(self._stations) else None
         self._click_uuid = (s.get('uuid') or '') if s else ''
 
     def _take_click(self):
-        """The station uuid to report now, or None (lock held).
+        '''The station uuid to report now, or None (lock held).
 
         Only a deliberate start leaves a click queued, so retries, auto-resume and
         output changes never count. The same station is not counted twice in a minute.
-        """
+        '''
         uuid, self._click_uuid = self._click_uuid, ''
         if not uuid or not self.count_clicks:
             return None
@@ -811,7 +884,7 @@ class RadioPlayer(Node):
                 LOGGER.warning('Live volume change failed: %s', e)
 
     def poll(self):
-        """Called from the controller's short poll."""
+        '''Called from the controller's short poll.'''
         with self._lock:
             if not self._want:
                 return
@@ -831,7 +904,7 @@ class RadioPlayer(Node):
 
     # ---- search
     def search_async(self):
-        """Start a station search in the background. Returns False if one is already running."""
+        '''Start a station search in the background. Returns False if one is already running.'''
         with self._lock:
             if self._search_busy:
                 LOGGER.info('Search requested while another search is still running')
@@ -846,7 +919,7 @@ class RadioPlayer(Node):
         return True
 
     def _expire_search_notice(self, seq):
-        """Remove the result banner after a while, unless a newer search has started."""
+        '''Remove the result banner after a while, unless a newer search has started.'''
         with self._lock:
             if seq != self._srch_seq or self._search_busy:
                 return
@@ -865,7 +938,7 @@ class RadioPlayer(Node):
                     self._results = found
                     self._rebuild_list()
                     self._save_state()
-                kept = len(self._stations)
+                kept = len(self._results)
             same = bool(old) and old == [s['url'] for s in found]
             msg = describe_search(self.search_text, self.search_by, self.country, len(found), same)
             state = SRCH_DONE if found else SRCH_NONE
@@ -897,11 +970,18 @@ class RadioPlayer(Node):
     # ---- commands (each is called as fun(self, command))
     def cmd_play(self, command=None):
         with self._lock:
-            if not self._stations:
-                self._notice('radio_search', 'The station list is empty. Press Search Stations first.')
-                return
-            if self._idx < 0:
-                self._idx = 0
+            orphan = (self._idx < 0 and self._want and self._current is not None
+                      and self._current.get('url') == self._cur_url)
+            if self._idx < 0 and not orphan:
+                if self._favorites:         # nothing chosen yet: start with favorite 1
+                    self._src = 'fav'
+                    self._stations = [dict(s) for s in self._favorites]
+                    self._idx = 0
+                elif self._ensure_list():   # no favorites: start with the first search result
+                    self._idx = 0
+                else:
+                    self._flash('radio_search', 'There are no stations yet. Press Search Stations first.')
+                    return
             self._want = True
             self._restarts = 0
             self._queue_click()
@@ -920,10 +1000,10 @@ class RadioPlayer(Node):
 
     def _step(self, delta):
         with self._lock:
-            n = len(self._stations)
-            if not n:
-                self._notice('radio_search', 'The station list is empty. Press Search Stations first.')
+            if not self._ensure_list():
+                self._flash('radio_search', 'There are no stations yet. Press Search Stations first.')
                 return
+            n = len(self._stations)
             if self._idx < 0:
                 self._idx = 0 if delta > 0 else n - 1
             else:
@@ -940,11 +1020,29 @@ class RadioPlayer(Node):
         self._step(-1)
 
     def cmd_select(self, command=None):
+        '''Play search result N (the Select Station choices list the search results only).'''
         n = _to_int(_cmd_value(command))
         with self._lock:
-            if n is None or not (1 <= n <= len(self._stations)):
-                LOGGER.warning('Select Station: %r is not between 1 and %d', n, len(self._stations))
+            if n is None or not (1 <= n <= len(self._results)):
+                LOGGER.warning('Select Station: %r is not between 1 and %d', n, len(self._results))
                 return
+            self._src = 'res'
+            self._stations = [dict(s) for s in self._results]
+            self._idx = n - 1
+            self._want = True
+            self._restarts = 0
+            self._queue_click()
+        self._start_stream()
+
+    def cmd_set_fav(self, command=None):
+        '''Play favorite N (slot number, 1 to 10).'''
+        n = _to_int(_cmd_value(command))
+        with self._lock:
+            if n is None or not (1 <= n <= len(self._favorites)):
+                LOGGER.warning('Play Favorite: %r is not between 1 and %d', n, len(self._favorites))
+                return
+            self._src = 'fav'
+            self._stations = [dict(s) for s in self._favorites]
             self._idx = n - 1
             self._want = True
             self._restarts = 0
@@ -975,33 +1073,69 @@ class RadioPlayer(Node):
 
     def cmd_save_fav(self, command=None):
         with self._lock:
-            if not (0 <= self._idx < len(self._stations)):
+            s = self._active_station()
+            if s is None:
                 LOGGER.warning('Save to Favorites: no station selected')
+                self._flash('radio_fav', 'Choose a station first, then save it to your favorites.')
                 return
-            s = self._stations[self._idx]
-            if any(f['url'] == s['url'] for f in self._favorites):
+            slot = _find_url(self._favorites, s['url'])
+            if slot >= 0:
+                self._flash('radio_fav', '"%s" is already favorite %d.' % (s['name'], slot + 1))
                 return
             if len(self._favorites) >= MAX_FAVORITES:
-                self._notice('radio_search', 'Favorites are full (%d).' % MAX_FAVORITES)
+                self._flash('radio_fav', 'Favorites are full (%d). Remove one with Remove from Favorites first.'
+                            % MAX_FAVORITES)
                 return
-            self._favorites.append(_clean_station(s))
-            self._cur_url = s['url']
+            clean = _clean_station(s)
+            if clean is None:
+                return
+            self._favorites.append(clean)
             self._rebuild_list()
             self._save_state()
+            self._flash('radio_fav', 'Saved "%s" as favorite %d.' % (clean['name'], len(self._favorites)))
         self._publish_list()
         self.update_drivers()
 
     def cmd_del_fav(self, command=None):
         with self._lock:
-            if not (0 <= self._idx < len(self._stations)):
+            url = self._active_url()
+            slot = _find_url(self._favorites, url)
+            if slot < 0:
+                self._flash('radio_fav', 'The selected station is not one of your favorites.')
                 return
-            url = self._stations[self._idx]['url']
+            name = self._favorites[slot]['name']
             self._favorites = [f for f in self._favorites if f['url'] != url]
-            self._cur_url = url
+            self._rebuild_list()
+            self._save_state()
+            self._flash('radio_fav', 'Removed "%s" from your favorites.' % name)
+        self._publish_list()
+        self.update_drivers()
+
+    def _move_fav(self, delta):
+        '''Move the selected or playing favorite one slot earlier (-1) or later (+1).'''
+        with self._lock:
+            url = self._active_url()
+            i = _find_url(self._favorites, url)
+            if i < 0:
+                self._flash('radio_fav', 'The selected station is not one of your favorites. '
+                            'Choose one with Play Favorite first, then move it.')
+                return
+            j = i + delta
+            if not (0 <= j < len(self._favorites)):
+                self._flash('radio_fav', 'Favorite %d is already the %s one.' % (i + 1, 'first' if delta < 0 else 'last'))
+                return
+            favs = self._favorites
+            favs[i], favs[j] = favs[j], favs[i]
             self._rebuild_list()
             self._save_state()
         self._publish_list()
         self.update_drivers()
+
+    def cmd_fav_up(self, command=None):
+        self._move_fav(-1)
+
+    def cmd_fav_down(self, command=None):
+        self._move_fav(1)
 
     def cmd_search(self, command=None):
         self.search_async()
@@ -1012,9 +1146,12 @@ class RadioPlayer(Node):
         'NEXTSTN': cmd_next,
         'PREVSTN': cmd_prev,
         'SETSTN': cmd_select,
+        'SETFAV': cmd_set_fav,
         'SETVOL': cmd_volume,
         'SETOUT': cmd_output,
         'SAVEFAV': cmd_save_fav,
         'DELFAV': cmd_del_fav,
+        'FAVUP': cmd_fav_up,
+        'FAVDOWN': cmd_fav_down,
         'SEARCH': cmd_search,
     }

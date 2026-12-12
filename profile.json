@@ -53,6 +53,18 @@
       ]
     },
     {
+      "id": "ed_fav_sel",
+      "ranges": [
+        {
+          "uom": "56",
+          "min": 0,
+          "max": 10,
+          "step": 1,
+          "prec": 0
+        }
+      ]
+    },
+    {
       "id": "ed_output",
       "ranges": [
         {
@@ -138,6 +150,11 @@
           "editor": "ed_station_sel"
         },
         {
+          "id": "FAV_NO",
+          "name": "Favorite",
+          "editor": "ed_fav_sel"
+        },
+        {
           "id": "STATION_COUNT",
           "name": "Stations in List",
           "editor": "ed_station"
@@ -200,6 +217,20 @@
             ]
           },
           {
+            "id": "SETFAV",
+            "name": "Play Favorite",
+            "native": "false",
+            "parameters": [
+              {
+                "id": "",
+                "name": "Favorite",
+                "editor": "ed_fav_sel",
+                "optional": false,
+                "init": "FAV_NO"
+              }
+            ]
+          },
+          {
             "id": "SETVOL",
             "name": "Set Volume",
             "native": "false",
@@ -236,6 +267,18 @@
           {
             "id": "DELFAV",
             "name": "Remove from Favorites",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "FAVUP",
+            "name": "Move Favorite Up",
+            "native": "false",
+            "parameters": []
+          },
+          {
+            "id": "FAVDOWN",
+            "name": "Move Favorite Down",
             "native": "false",
             "parameters": []
           },

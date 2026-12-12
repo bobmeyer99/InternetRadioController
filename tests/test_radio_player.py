@@ -8,24 +8,24 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import radio_player as rp  # noqa: E402
 
-BT_AND_USB = """Installed devices:
+BT_AND_USB = '''Installed devices:
 pcm0: <Intel Jasper Lake (HDMI/DP 8ch)> (play)
 pcm1: <Anlya.cn ATE1133> (play/rec) default
 Installed devices from userspace:
 dsp: <Virtual OSS> (play/rec)
-"""
+'''
 
-USB_ONLY = """Installed devices:
+USB_ONLY = '''Installed devices:
 pcm0: <Intel Jasper Lake (HDMI/DP 8ch)> (play)
 pcm1: <Anlya.cn ATE1133> (play/rec) default
 Installed devices from userspace:
-"""
+'''
 
-HDMI_ONLY = """Installed devices:
+HDMI_ONLY = '''Installed devices:
 pcm0: <Intel Jasper Lake (HDMI/DP 8ch)> (play) default
 Installed devices from userspace:
 No devices installed from userspace.
-"""
+'''
 
 ALWAYS = lambda p: True  # noqa: E731
 
@@ -94,8 +94,8 @@ def test_command_value_forms():
 # ---------------------------------------------- stray-ffmpeg protection (1.0.1)
 
 def _detached_sleep():
-    """Start `sleep 300` detached from this test process (so init reaps it, no zombie).
-    Returns its pid."""
+    '''Start `sleep 300` detached from this test process (so init reaps it, no zombie).
+    Returns its pid.'''
     p = subprocess.Popen(['/bin/sh', '-c', 'sleep 300 >/dev/null 2>&1 </dev/null & echo $!'],
                          stdout=subprocess.PIPE, start_new_session=True)
     out = p.communicate()[0].decode().strip()
@@ -281,7 +281,7 @@ def test_forced_report_so_repeat_results_still_update(tmp_path, monkeypatch):
 # ------------------------------------------------ visible station list (1.0.3)
 
 class _SyncThread:
-    """Stand-in for threading.Thread that runs the target immediately."""
+    '''Stand-in for threading.Thread that runs the target immediately.'''
     def __init__(self, target=None, args=(), daemon=None):
         self._t, self._a = target, args
 
