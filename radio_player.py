@@ -31,7 +31,7 @@ import udi_interface
 LOGGER = udi_interface.LOGGER
 Node = udi_interface.Node
 
-USER_AGENT = 'eisy-internet-radio/1.2.0'
+USER_AGENT = 'eisy-internet-radio/1.2.1'
 SERVERS_URL = 'https://all.api.radio-browser.info/json/servers'
 FALLBACK_SERVERS = ['de1.api.radio-browser.info']
 BT_DEVICE = '/dev/dsp'
