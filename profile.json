@@ -95,6 +95,34 @@
       ]
     },
     {
+      "id": "ed_np_title",
+      "ranges": [
+        {
+          "uom": "25",
+          "subset": "0,1,2",
+          "names": {
+            "0": "None",
+            "1": "-",
+            "2": "-"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ed_np_artist",
+      "ranges": [
+        {
+          "uom": "25",
+          "subset": "0,1,2",
+          "names": {
+            "0": "None",
+            "1": "-",
+            "2": "-"
+          }
+        }
+      ]
+    },
+    {
       "id": "ED_CONTROLLER_ST",
       "ranges": [
         {
@@ -148,6 +176,16 @@
           "id": "STATION_NO",
           "name": "Station",
           "editor": "ed_station_sel"
+        },
+        {
+          "id": "TITLE",
+          "name": "Title",
+          "editor": "ed_np_title"
+        },
+        {
+          "id": "ARTIST",
+          "name": "Artist",
+          "editor": "ed_np_artist"
         },
         {
           "id": "FAV_NO",

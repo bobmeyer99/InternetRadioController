@@ -6,6 +6,10 @@ name in /dev/sndstat, because its /dev/dspN number can change).
 
 1.1.0: the customer's favorites (at most 10, re-orderable) are kept in their own
 list with their own 'Favorite' choices, separate from the search results.
+
+1.2.0: song information. While a station plays, a short second connection reads the
+station's own in-stream song name (Icecast/Shoutcast 'ICY' metadata) and shows it on
+the Title and Artist lines, using the same two-slot label technique as the WiiM plugin.
 '''
 import json
 import os
@@ -13,6 +17,8 @@ import random
 import re
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -25,7 +31,7 @@ import udi_interface
 LOGGER = udi_interface.LOGGER
 Node = udi_interface.Node
 
-USER_AGENT = 'eisy-internet-radio/1.1.0'
+USER_AGENT = 'eisy-internet-radio/1.2.0'
 SERVERS_URL = 'https://all.api.radio-browser.info/json/servers'
 FALLBACK_SERVERS = ['de1.api.radio-browser.info']
 BT_DEVICE = '/dev/dsp'
@@ -37,6 +43,16 @@ STATION_EDITOR_ID = 'ed_station_sel'
 FAV_EDITOR_ID = 'ed_fav_sel'
 CLICK_MIN_GAP = 60          # seconds before the same station may be counted again (1.0.4)
 UUID_RE = re.compile(r'^[0-9A-Fa-f-]{8,40}$')
+
+# Song information (1.2.0)
+NP_FIELDS = (('TITLE', 'ed_np_title'), ('ARTIST', 'ed_np_artist'))
+NP_TEXT_MAX = 100           # longest title / artist text kept
+NP_MIN_GAP = 15             # seconds between two checks of the same stream
+NP_FORCE_FIRST = 3          # the first updates are sent even if they look unchanged
+ICY_MAX_METAINT = 262144    # largest audio interval we are willing to skip
+ICY_BLOCKS = 3              # how many metadata blocks to look at before giving up
+ICY_DEADLINE = 10.0         # seconds for the whole check, redirects included
+NOT_A_SONG = ('-', 'n/a', 'null', 'unknown')
 
 # Playback state (the ST driver)
 STOPPED, PLAYING, STARTING, ERROR, NO_OUTPUT = 0, 1, 2, 3, 4
@@ -179,6 +195,217 @@ def _find_url(stations, url):
         if s.get('url') == url:
             return i
     return -1
+
+
+# ------------------------------------------------ song information (1.2.0)
+#
+# Many stations send the current song inside the audio stream itself (Icecast and
+# Shoutcast 'ICY' metadata). ffmpeg reads it but does not report it, so the plugin makes
+# its own short second connection: it asks for metadata (Icy-MetaData: 1), skips the
+# number of audio bytes the server names in its icy-metaint header, then reads one length
+# byte (in units of 16) and that many bytes of text such as
+#     StreamTitle='Artist - Title';StreamUrl='';
+# The eisy screen shows the label that belongs to a value, not free text sent beside it, so
+# each text line has an editor with two text slots (see plan_labels / np_editor), the same
+# technique the WiiM plugin uses for its Now Playing node.
+
+def _clean_text(s):
+    s = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(s or ''))
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _norm(s):
+    '''Letters and digits only, lower case: used to compare a title with the station name.'''
+    return re.sub(r'[\W_]+', '', str(s or '').casefold())
+
+
+def label_safe(text):
+    '''Text as it is put into a label shown on the eisy screen.
+
+    The screen showed a plain '&' as '&amp;amp;' in the WiiM plugin (something between the
+    plugin and the screen escapes it twice), so '&' becomes 'and' and '<' / '>' become
+    parentheses. Nothing else changes.
+    '''
+    s = str(text or '')
+    s = re.sub(r'\s*&\s*', ' and ', s)
+    s = s.replace('<', '(').replace('>', ')')
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def np_editor(editor_id, held):
+    '''The editor (label list) for one text line: 0 = None, 1 and 2 = the two text slots.'''
+    held = held or {}
+    return {'id': editor_id, 'ranges': [{'uom': '25', 'subset': '0,1,2', 'names': {
+        '0': 'None', '1': str(held.get(1) or '-'), '2': str(held.get(2) or '-')}}]}
+
+
+def plan_labels(texts, slots, names):
+    '''Decide what the Title and Artist lines should show.
+
+    texts: {driver: text} wanted now ('' = nothing). slots: {driver: 0|1|2} currently shown.
+    names: {driver: {1: text, 2: text}} the label text currently held in slot 1 and 2.
+    A new text goes into the slot that is NOT showing, so the line's value always changes
+    along with its label. The text is first made screen-safe (label_safe). Returns
+    (new_slots, new_names, edited drivers); only the edited drivers need their label list
+    (editor) resent.
+    '''
+    new_slots = dict(slots)
+    new_names = {k: dict(v) for k, v in names.items()}
+    edited = []
+    for drv, _editor in NP_FIELDS:
+        text = label_safe(texts.get(drv) or '')
+        cur = slots.get(drv)
+        if not text:
+            new_slots[drv] = 0
+            continue
+        if cur in (1, 2) and names.get(drv, {}).get(cur) == text:
+            continue
+        slot = 2 if cur == 1 else 1
+        held = new_names.setdefault(drv, {1: '-', 2: '-'})
+        held.setdefault(1, '-')
+        held.setdefault(2, '-')
+        held[slot] = text
+        new_slots[drv] = slot
+        edited.append(drv)
+    return new_slots, new_names, edited
+
+
+def parse_icy_block(data):
+    '''The StreamTitle text of one ICY metadata block ('' if there is none).'''
+    if isinstance(data, (bytes, bytearray)):
+        data = bytes(data).rstrip(b'\x00')
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            text = data.decode('latin-1')     # older streams
+    else:
+        text = str(data or '')
+    m = re.search(r"StreamTitle='(.*?)'\s*(?:;|$)", text, re.S)
+    return _clean_text(m.group(1)) if m else ''
+
+
+def split_stream_title(raw, station_name=''):
+    '''Split a stream's title text into (artist, title); ('', '') when it is not a song.
+
+    Stations send 'Artist - Title' as one piece of text, so this is a best guess: the text
+    is split at the first ' - '. Text that is only the station's own name (compared by its
+    letters and digits), a lone dash or 'unknown' is not a song and gives ('', '').
+    '''
+    text = _clean_text(raw)
+    text = re.sub(r'\s+-+$', '', text)       # 'Artist - ': a dash with nothing after it
+    if not text or text.lower() in NOT_A_SONG:
+        return ('', '')
+    st = _norm(station_name)
+    if st and _norm(text) == st:
+        return ('', '')
+    if text.startswith('- '):
+        artist, title = '', text[2:]
+    elif ' - ' in text:
+        artist, title = text.split(' - ', 1)
+    else:
+        artist, title = '', text
+    artist, title = artist.strip(), title.strip()
+    if st and artist and _norm(artist) == st:
+        return ('', '')                      # 'STATION NAME - slogan', not a song
+    if not title and artist:
+        artist, title = '', artist
+    return (artist[:NP_TEXT_MAX], title[:NP_TEXT_MAX])
+
+
+def _icy_exchange(url, deadline, user_agent):
+    '''One request to a stream. Returns ('redirect', new_url) or ('done', title_or_None).
+
+    Uses a plain socket because some Shoutcast servers answer 'ICY 200 OK', which Python's
+    http.client rejects. HTTP/1.0 is requested so the server does not use chunked encoding.
+    None means 'no information': not http(s), refused, no icy-metaint (for example an HLS
+    stream), or an odd answer. '' means the station supports titles but sent none.
+    '''
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ('http', 'https') or not parts.hostname:
+        return ('done', None)
+    host = parts.hostname
+    default_port = 443 if scheme == 'https' else 80
+    port = parts.port or default_port
+    path = (parts.path or '/') + ('?' + parts.query if parts.query else '')
+    shown = '[%s]' % host if ':' in host else host
+    hostport = shown if port == default_port else '%s:%d' % (shown, port)
+    sock = socket.create_connection((host, port), timeout=max(0.1, min(5.0, deadline - time.monotonic())))
+    try:
+        if scheme == 'https':
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        request = ('GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n'
+                   'Icy-MetaData: 1\r\nConnection: close\r\n\r\n' % (path, hostport, user_agent))
+        sock.sendall(request.encode('latin-1', 'replace'))
+        buf = bytearray()
+
+        def fill(n):
+            while len(buf) < n:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError('reading the stream information took too long')
+                sock.settimeout(min(5.0, left))
+                chunk = sock.recv(8192)
+                if not chunk:
+                    raise EOFError('the stream closed')
+                buf.extend(chunk)
+
+        while b'\r\n\r\n' not in buf:
+            if len(buf) > 16384:
+                return ('done', None)
+            fill(len(buf) + 1)
+        head, _sep, rest = bytes(buf).partition(b'\r\n\r\n')
+        buf = bytearray(rest)
+        lines = head.decode('latin-1').split('\r\n')
+        status = lines[0].split(None, 2)
+        try:
+            code = int(status[1])
+        except (IndexError, ValueError):
+            return ('done', None)
+        headers = {}
+        for line in lines[1:]:
+            k, sep, v = line.partition(':')
+            if sep:
+                headers[k.strip().lower()] = v.strip()
+        if code in (301, 302, 303, 307, 308):
+            loc = headers.get('location')
+            return ('redirect', urllib.parse.urljoin(url, loc)) if loc else ('done', None)
+        if code != 200 or 'chunked' in headers.get('transfer-encoding', '').lower():
+            return ('done', None)
+        try:
+            metaint = int(headers.get('icy-metaint', ''))
+        except ValueError:
+            return ('done', None)
+        if not 0 < metaint <= ICY_MAX_METAINT:
+            return ('done', None)
+        pos = 0
+        for _ in range(ICY_BLOCKS):
+            fill(pos + metaint + 1)
+            n = buf[pos + metaint] * 16
+            if n:
+                fill(pos + metaint + 1 + n)
+                return ('done', parse_icy_block(buf[pos + metaint + 1:pos + metaint + 1 + n]))
+            pos += metaint + 1      # an empty block means 'no change': look at the next one
+        return ('done', '')
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def fetch_icy_title(url, timeout=ICY_DEADLINE, user_agent=USER_AGENT):
+    '''Read the stream's current title text: a string ('' if it sends none), or None when
+    the station offers no such information. Raises OSError (including timeouts) or EOFError
+    when the connection fails. Follows up to 3 redirects.'''
+    deadline = time.monotonic() + timeout
+    for _ in range(4):
+        kind, value = _icy_exchange(url, deadline, user_agent)
+        if kind == 'redirect':
+            url = value
+            continue
+        return value
+    return None
 
 
 # ------------------------------------------- stray-ffmpeg protection (1.0.1)
@@ -421,6 +648,8 @@ class RadioPlayer(Node):
     drivers = [
         {'driver': 'ST', 'value': 0, 'uom': 25, 'name': 'Playback'},
         {'driver': 'STATION_NO', 'value': 0, 'uom': 56, 'name': 'Station'},
+        {'driver': 'TITLE', 'value': 0, 'uom': 25, 'name': 'Title'},
+        {'driver': 'ARTIST', 'value': 0, 'uom': 25, 'name': 'Artist'},
         {'driver': 'FAV_NO', 'value': 0, 'uom': 56, 'name': 'Favorite'},
         {'driver': 'STATION_COUNT', 'value': 0, 'uom': 56, 'name': 'Stations in List'},
         {'driver': 'SVOL', 'value': 50, 'uom': 51, 'name': 'Volume'},
@@ -456,6 +685,17 @@ class RadioPlayer(Node):
         self._srch_seq = 0          # which search a pending notice-clear belongs to
         self._click_uuid = ''       # station the customer just chose, not yet counted (1.0.4)
         self._last_click = {}       # station uuid -> when it was last counted
+        # song information (1.2.0)
+        self.song_info = True
+        self._np_lock = threading.Lock()
+        self._np_busy = False       # a worker is writing the Title / Artist lines
+        self._np_want = None
+        self._np_last = {'TITLE': '', 'ARTIST': ''}     # what the lines were last asked to show
+        self._np_slots = {}         # driver -> 0|1|2 currently shown
+        self._np_names = {}         # driver -> {1: text, 2: text} held in the two slots
+        self._np_force = NP_FORCE_FIRST
+        self._np_fetching = False   # a stream check is running
+        self._np_fetch_at = 0.0     # when the last stream check started
         self.count_clicks = True
         self.search_text = 'jazz'
         self.search_by = 'name'
@@ -484,6 +724,7 @@ class RadioPlayer(Node):
             self._rebuild_list()
         self._publish_list()
         self.update_drivers()
+        self._reset_song_drivers()
         if not self._results:
             self.search_async()
 
@@ -499,8 +740,13 @@ class RadioPlayer(Node):
         self.jack_match = str(params.get('JACK_NAME_MATCH', 'ATE1133') or 'ATE1133').strip()
         cl = str(params.get('COUNT_CLICKS', 'yes') or 'yes').strip().lower()
         self.count_clicks = cl not in ('no', 'false', '0', 'off', 'n')
-        LOGGER.info('Settings: text=%r by=%s country=%r max=%d jack=%r count_clicks=%s', self.search_text,
-                    self.search_by, self.country, self.max_results, self.jack_match, self.count_clicks)
+        si = str(params.get('SONG_INFO', 'yes') or 'yes').strip().lower()
+        self.song_info = si not in ('no', 'false', '0', 'off', 'n')
+        if not self.song_info:
+            self._np_clear()
+        LOGGER.info('Settings: text=%r by=%s country=%r max=%d jack=%r count_clicks=%s song_info=%s',
+                    self.search_text, self.search_by, self.country, self.max_results, self.jack_match,
+                    self.count_clicks, self.song_info)
 
     def _load_state(self):
         d = load_json(self._state_file, {})
@@ -672,6 +918,8 @@ class RadioPlayer(Node):
     def _set_state(self, st):
         self._pstate = st
         self._set_st()
+        if st in (STOPPED, ERROR, NO_OUTPUT):
+            self._np_clear()        # nothing is playing, so there is no song to show (1.2.0)
 
     def _notice(self, key, text):
         try:
@@ -691,6 +939,103 @@ class RadioPlayer(Node):
         t = threading.Timer(seconds, self._clear_notice, (key,))
         t.daemon = True
         t.start()
+
+    # ---- song information (1.2.0)
+    def _reset_song_drivers(self):
+        '''At plugin start: show None on both lines (a value left from the last run would show
+        a stale slot). Sent even if the system believes nothing changed.'''
+        for drv, _ed in NP_FIELDS:
+            self._set(drv, 0, force=True)
+
+    def _np_clear(self):
+        '''Show None on both lines.'''
+        self._np_update('', '')
+
+    def _np_station_changed(self, url):
+        '''A different station is about to play: its song is not the old one.'''
+        if url != self._cur_url:
+            self._np_clear()
+
+    def _np_update(self, artist, title):
+        '''Ask for the lines to show this artist and title. Cheap when nothing changed.'''
+        texts = {'TITLE': title or '', 'ARTIST': artist or ''}
+        with self._np_lock:
+            if texts == self._np_last:
+                return
+            self._np_last = texts
+            self._np_want = texts
+            if self._np_busy:
+                return
+            self._np_busy = True
+        if title or artist:
+            LOGGER.info('Now playing: %s', ' - '.join(x for x in (artist, title) if x))
+        threading.Thread(target=self._np_apply, daemon=True).start()
+
+    def _np_apply(self):
+        while True:
+            with self._np_lock:
+                texts = self._np_want
+                self._np_want = None
+                if texts is None:
+                    self._np_busy = False
+                    return
+            try:
+                self._np_show(texts)
+            except Exception:
+                LOGGER.exception('Could not update the Title and Artist lines')
+                with self._np_lock:
+                    self._np_last = None        # try again at the next check
+
+    def _np_show(self, texts):
+        new_slots, new_names, edited = plan_labels(texts, self._np_slots, self._np_names)
+        force_all = self._np_force > 0
+        if force_all:
+            self._np_force -= 1
+        if edited:
+            editors = [np_editor(ed, new_names[drv]) for drv, ed in NP_FIELDS if drv in edited]
+            with self._push_lock:
+                self.poly.updateJsonProfile({'editors': editors}, {'waitResponse': True})
+        self._np_slots = new_slots
+        self._np_names = new_names
+        for drv, _ed in NP_FIELDS:
+            slot = new_slots.get(drv, 0)
+            label = new_names.get(drv, {}).get(slot) if slot else None
+            self._set(drv, slot, text=label, force=(drv in edited) or force_all)
+
+    def _fetch_title_async(self, force=False):
+        '''Start a stream check in the background, if one is due and useful.'''
+        with self._lock:
+            if (not self.song_info or self._pstate != PLAYING or self._proc is None
+                    or self._np_fetching):
+                return
+            url = (self._current or {}).get('url') or self._cur_url
+            if not str(url).lower().startswith(('http://', 'https://')):
+                return
+            now = time.time()
+            if not force and now - self._np_fetch_at < NP_MIN_GAP:
+                return
+            self._np_fetch_at = now
+            self._np_fetching = True
+            token = self._token
+            name = (self._current or {}).get('name') or ''
+        threading.Thread(target=self._fetch_title, args=(url, token, name), daemon=True).start()
+
+    def _fetch_title(self, url, token, name):
+        raw = None
+        try:
+            raw = fetch_icy_title(url)
+        except Exception as e:
+            LOGGER.debug('Could not read the song name from %s: %s', url, e)
+        finally:
+            with self._lock:
+                self._np_fetching = False
+        if raw is None:
+            return                      # no information: leave the lines as they are
+        with self._lock:
+            if token != self._token or self._pstate != PLAYING:
+                return                  # the station changed or stopped meanwhile
+        artist, title = split_stream_title(raw, name)
+        self._np_update(artist, title)
 
     # ---- playback
     def _kill_proc(self):
@@ -775,6 +1120,7 @@ class RadioPlayer(Node):
             token = self._token
             self._active_kind = kind
             self._launched = time.time()
+            self._np_station_changed(station['url'])
             self._cur_url = station['url']
             self._current = dict(station)
             self._save_state()
@@ -802,13 +1148,17 @@ class RadioPlayer(Node):
 
     def _mark_playing(self, token):
         click = None
+        started = False
         with self._lock:
             if token == self._token and self._proc is not None and self._proc.poll() is None:
                 self._clear_notice('radio_stream')
                 self._set_state(PLAYING)
                 click = self._take_click()
+                started = True
         if click:
             threading.Thread(target=self._send_click, args=(click,), daemon=True).start()
+        if started:
+            self._fetch_title_async(force=True)     # first song name right away (1.2.0)
 
     # ---- Radio Browser click counter (1.0.4)
     def _queue_click(self):
@@ -896,6 +1246,8 @@ class RadioPlayer(Node):
         elif bt_gone:
             LOGGER.warning('Bluetooth speaker went away; restarting on the available output')
             self._start_stream()
+        else:
+            self._fetch_title_async()       # refresh the song name (1.2.0)
 
     def shutdown(self):
         with self._lock:

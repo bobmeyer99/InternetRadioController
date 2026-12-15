@@ -10,6 +10,8 @@ This plugin's development referenced the following licensed source(s). Attributi
 - [GitHub - adinan-cenci/radio-browser: A library to fetch data from the radio-browser.info catalog of online radio stations. · GitHub](https://github.com/adinan-cenci/radio-browser) -- License: MIT
 - [GitHub - nepodev/radio-browser: Nodejs module for Radio-browser API](https://github.com/nepodev/radio-browser) -- License: MIT
 - [GitHub - randomtoy/radiobrowser-go: Go library for radio-browser API · GitHub](https://github.com/randomtoy/radiobrowser-go) -- License: MIT
+- [GitHub - Borewit/music-metadata-icy: Decode ICY metadata (used by Icecast and Shoutcast) from streaming audio responses. · GitHub](https://github.com/Borewit/music-metadata-icy) -- License: MIT
+- [GitHub - ju-git/icyfix: Clean a a downloaded shoutcast stream, and write metadata in a .cue file · GitHub](https://github.com/ju-git/icyfix) -- License: GPL-3.0
 
 ## MIT License (this plugin's own code)
 

@@ -12,8 +12,21 @@ Search internet radio stations from Radio Browser and play them on the eisy itse
 ## What you get
 - **Internet Radio** controller with a **Search Stations** button.
 - **Radio Player** node with: Play, Stop, Next Station, Previous Station, **Select Station** (pick from the search results), **Play Favorite** (pick from your saved favorites), Set Volume, Set Output (Auto / Bluetooth / Back Jack), Save to Favorites, Remove from Favorites, **Move Favorite Up**, **Move Favorite Down**, Search Stations.
-- Status on the node: Playback (Stopped / Playing / Starting / Error / No Speaker Found), **Station** (the station's number in the search results, or None), **Favorite** (the station's slot in your favorites, or None), Stations in List (how many search results there are), Volume, Output, and **Search** (Idle / Searching / Done / No Results / Failed, with the outcome shown as text, for example "Found 25 stations for 'jazz'").
+- Status on the node: Playback (Stopped / Playing / Starting / Error / No Speaker Found), **Station** (the station's number in the search results, or None), **Title** and **Artist** (the song now playing, when the station sends it - new in 1.2.0), **Favorite** (the station's slot in your favorites, or None), Stations in List (how many search results there are), Volume, Output, and **Search** (Idle / Searching / Done / No Results / Failed, with the outcome shown as text, for example "Found 25 stations for 'jazz'").
 - All commands can be used in Programs.
+
+## Song information (new in 1.2.0)
+- While a station plays, the Radio Player node shows the current song on its **Title** and **Artist** lines, like the Now Playing node of the WiiM plugin.
+- **How it works:** many stations (Icecast and Shoutcast servers) send the song name inside their audio stream. The player, `ffmpeg`, does not report it, so the plugin opens a brief **second connection** to the same station, asks for the song name, reads the first one and closes the connection again. It does this when playback starts and then about every 20 seconds (never more often than every 15 seconds). Each check reads roughly 8 to 45 KB of the stream.
+- **Limits:**
+  - The display can be up to about 20 seconds behind the music.
+  - Stations send "Artist - Title" as one piece of text. The plugin splits it at the first " - ", so an artist whose name contains " - ", or a title in a different layout, can be split in the wrong place. If a text has no " - " it is shown as the Title only.
+  - Some stations send no song name, only their own name, or nothing useful. Text that is just the station's name is ignored, and those stations show *None*. A station that puts a different name in front (for example a network name instead of the artist) will show that name as the Artist.
+  - Stations that use HLS (playlist) streams do not offer this information, so they show *None*.
+  - The second connection is extra traffic. A station's server may count it as another listener, or refuse it; if it is refused the lines simply stay *None* and playback is not affected.
+  - The lines are cleared when you press Stop, when the station changes, when the status goes to Error or No Speaker Found, and when the plugin starts.
+- **Turning it off:** set `SONG_INFO` to `no` on the configuration page. The plugin then makes no extra connections and the two lines stay *None*.
+- Like the WiiM plugin, the text is written into the node's choices (so it appears on the page) and the choices are resent whenever the song changes. Characters that the screen would show wrongly are replaced: "&" becomes "and", and "<" and ">" become parentheses. You may need to refresh the page to see a change.
 
 ## Favorites (new in 1.1.0)
 - You can keep **up to 10 favorites**. They have their own choices, separate from the search results: **Play Favorite** lists them as "1. Name", "2. Name" and so on, and the node's **Favorite** line shows which slot is playing.
@@ -47,6 +60,7 @@ Search internet radio stations from Radio Browser and play them on the eisy itse
 - **Tested by hand** on an eisy (model 5226), up to version 1.0.5: station search by name and by genre with a country, the station list shown by name in Select Station, Play/Stop, Next/Previous, live volume changes, both the Bluetooth speaker and the USB-audio back jack, Save to / Remove from Favorites (a saved favorite was still there after a plugin restart), a plugin restart while playing (ffmpeg was stopped), unplugging the back jack while playing (the status changed to *No Speaker Found* with a message, and playback restarted by itself within about 30 seconds of the jack being plugged back in, with nothing pressed), the click report sent by the running plugin to Radio Browser, switching the Bluetooth speaker off and on while playing (see the next item), and the Search line and search banner on the pages.
 - **New in 1.1.0 and tested by hand on the eisy:** Play Favorite (from the separate Favorites choices) and Move Favorite Up / Down.
 - **New in 1.1.0 and not yet tested by hand:** the limit of 10 favorites, Play starting favorite 1 when nothing is chosen, and Save to / Remove from Favorites working on the new separate list. These are covered by automated tests only.
+- **New in 1.2.0 and not yet tested by hand on the eisy:** the Title and Artist lines as shown on the page while the plugin runs, and the `SONG_INFO` setting. What *was* checked: the code that reads the song name from a stream was run once from the eisy's shell against 14 stations from a saved list. All 14 answered within about 2 seconds; about 8 gave a real "Artist - Title", 4 gave only the station's own name, and 2 gave nothing. The rest is covered by automated tests that use made-up stream data (including local fake Icecast and Shoutcast-style servers), not by a real run of the plugin.
 - **Bluetooth speaker switched off or out of range:** the plugin cannot tell that the speaker is gone, because the system still offers the Bluetooth output. The status therefore keeps saying *Playing* (on Bluetooth) while the speaker is off, and the music comes back by itself when the speaker returns, with nothing pressed. Keep this in mind if a Program reacts to the Playback status: it cannot tell "playing" from "playing into a speaker that is off".
 - **Not yet tested:** a hard kill of the plugin process (`kill -9`). The watchdog and the start-up cleanup that are meant to stop stray audio in that case are covered by automated tests, not yet by a real kill.
 - If a Bluetooth speaker's link is dead while the system still exposes `/dev/dsp`, audio can stall; changing output or pressing Stop then Play recovers.
@@ -58,5 +72,6 @@ This plugin's development referenced the following source(s), whose license is n
 
 - [freebsd-src/sys/sys/procctl.h at master · freebsd/freebsd-src · GitHub](https://github.com/freebsd/freebsd-src/blob/master/sys/sys/procctl.h) -- license: NOASSERTION
 - [GitHub - AnowHosting/radio-browser-api-documentation: 📻 Complete Radio Browser API Documentation for Developers](https://github.com/AnowHosting/radio-browser-api-documentation) -- license: NOASSERTION
+- [GitHub - ju-git/icyfix: Clean a a downloaded shoutcast stream, and write metadata in a .cue file · GitHub](https://github.com/ju-git/icyfix) -- license: GPL-3.0
 
 See LICENSE.md for full third-party attribution.
